@@ -21,11 +21,13 @@ from rtserve.robot import Robot
 from rtserve.supervisor import Supervisor
 
 
-def run_arm(arm: str, seeds, port: int, kill_after_s: float):
-    sup = Supervisor(["--backend", "replay", "--port", str(port), "--ring", f"rt_crash_{port}"]).start()
+def run_arm(arm: str, seeds, port: int, kill_after_s: float, restart_delay: float):
+    # fixed restart delay: every kill produces the same outage, independent of backoff state and machine load
+    sup = Supervisor(["--backend", "replay", "--port", str(port), "--ring", f"rt_crash_{port}"],
+                     restart_delay=restart_delay).start()
     time.sleep(1.5)
     robot = Robot(f"127.0.0.1:{port}", mode="async", ring=f"rt_crash_{port}",
-                  failsafe="release" if arm == "kill_release" else "hold")
+                  failsafe="release" if arm.endswith("release") else "hold")
     rows, traces = [], {}
     for s in seeds:
         # kill tick: a few ticks into the expert's carry phase (with the warm-up handshake, robot tick == trajectory
@@ -71,8 +73,11 @@ def main():
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     all_rows, all_traces = [], {}
-    for i, arm in enumerate(["no_fault", "kill_hold", "kill_release"]):
-        rows, traces = run_arm(arm, a.seeds, 50070 + i, a.kill_after_s)
+    # short outage (0.1 s delay): the 1 s chunk buffer should ride through it; long outage (1.5 s): the buffer runs
+    # out and the failsafe decides
+    arms = [("no_fault", 0.1), ("kill_short", 0.1), ("kill_hold", 1.5), ("kill_release", 1.5)]
+    for i, (arm, delay) in enumerate(arms):
+        rows, traces = run_arm(arm, a.seeds, 50070 + i, a.kill_after_s, delay)
         all_rows += rows; all_traces[arm] = traces
     df = pd.DataFrame(all_rows); df.to_csv(out / "crash_demo.csv", index=False)
     print(df.groupby("arm").outcome.value_counts().unstack(fill_value=0).to_string())
@@ -82,12 +87,14 @@ def main():
 
     s = a.seeds[0]
     fig, axes = plt.subplots(2, 1, figsize=(8, 4.6), dpi=150, sharex=True)
-    style = {"no_fault": ("#9c9c9c", "no fault"), "kill_hold": ("#257de0", "server killed, failsafe: hold grip"),
-             "kill_release": ("#e5484d", "server killed, failsafe: open hand")}
+    style = {"no_fault": ("#191919", "no fault (dashed; identical to 'hold' until the kill)"), "kill_hold": ("#257de0", "server killed 1.5 s, failsafe: hold grip"),
+             "kill_release": ("#e5484d", "server killed 1.5 s, failsafe: open hand"),
+             "kill_short": ("#9c9c9c", "server killed, short outage (chunk buffer rides through)")}
     for arm, tr_by_seed in all_traces.items():
         tr = tr_by_seed[s]; c, lab = style[arm]
-        axes[0].plot(tr.t, 100 * tr.obj_z, color=c, lw=2, label=lab)
-        axes[1].plot(tr.t, tr.grip_force, color=c, lw=2)
+        ls, z = ("--", 3) if arm == "no_fault" else ("-", 2)
+        axes[0].plot(tr.t, 100 * tr.obj_z, color=c, lw=1.5 if ls == "--" else 2, ls=ls, zorder=z, label=lab)
+        axes[1].plot(tr.t, tr.grip_force, color=c, lw=1.5 if ls == "--" else 2, ls=ls, zorder=z)
         if arm != "no_fault":
             wd = tr.t[tr.watchdog.astype(bool)]
             if len(wd):

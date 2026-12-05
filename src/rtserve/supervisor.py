@@ -12,9 +12,11 @@ import time
 
 
 class Supervisor:
-    def __init__(self, server_args: list[str], log_path: str | None = None, max_backoff: float = 2.0):
+    def __init__(self, server_args: list[str], log_path: str | None = None, max_backoff: float = 2.0,
+                 restart_delay: float | None = None):
         self.args = [sys.executable, "-m", "rtserve.server", *server_args]
         self.log_path, self.max_backoff = log_path, max_backoff
+        self.restart_delay = restart_delay        # fixed delay (experiments); None = exponential backoff
         self.proc: subprocess.Popen | None = None
         self.events: list[dict] = []
         self.restarts = 0
@@ -47,8 +49,11 @@ class Supervisor:
             self._event("exit", code=code)
             if time.monotonic() - t_start > 10:
                 backoff = 0.05                     # it had been healthy: restart immediately
-            time.sleep(backoff)
-            backoff = min(self.max_backoff, backoff * 2)
+            if self.restart_delay is not None:
+                time.sleep(self.restart_delay)
+            else:
+                time.sleep(backoff)
+                backoff = min(self.max_backoff, backoff * 2)
             self.restarts += 1
 
     def start(self):
