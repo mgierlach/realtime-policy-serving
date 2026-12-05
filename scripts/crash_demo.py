@@ -1,0 +1,106 @@
+"""Kill the policy server (SIGKILL) mid-carry and show what the robot does.
+
+Arms: no fault | kill + failsafe "hold" (hold joints and grip) | kill + failsafe "release" (naive: open the hand).
+The server runs under the Supervisor, which restarts it; the robot reconnects on its own.
+usage: python scripts/crash_demo.py --seeds 0 1 2 3 4 --out results/crash
+"""
+import argparse
+import json
+import time
+from pathlib import Path
+
+import matplotlib
+import numpy as np
+import pandas as pd
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from rtserve.robot import Robot
+from rtserve.supervisor import Supervisor
+
+LIFT_Z = 0.06          # object centre height that means "in the air"
+
+
+def run_arm(arm: str, seeds, port: int, kill_after_s: float):
+    sup = Supervisor(["--backend", "replay", "--port", str(port), "--ring", f"rt_crash_{port}"]).start()
+    time.sleep(1.5)
+    robot = Robot(f"127.0.0.1:{port}", mode="async", ring=f"rt_crash_{port}",
+                  failsafe="release" if arm == "kill_release" else "hold")
+    rows, traces = [], {}
+    for s in seeds:
+        state = {"lift_t": None, "killed": None}
+
+        def hook(k, info, state=state):
+            if arm == "no_fault" or state["killed"] is not None:
+                return
+            if info["object_pos"][2] > LIFT_Z and state["lift_t"] is None:
+                state["lift_t"] = time.monotonic()
+            if state["lift_t"] is not None and time.monotonic() - state["lift_t"] > kill_after_s:
+                state["killed"] = k
+                sup.kill()
+
+        robot.on_tick = hook
+        n_events = len(sup.events)
+        info, log = robot.run_episode(seed=s, max_ticks=500)
+        tr = pd.DataFrame(log.trace, columns=["t", "connected", "held", "watchdog", "grip_force", "obj_z"])
+        held_run = tr.held.astype(int).groupby((tr.held != tr.held.shift()).cumsum()).transform("size") * tr.held
+        ev = sup.events[n_events:]
+        t_kill = next((e["t"] for e in ev if e["event"] == "inject_kill"), None)
+        t_ready = next((e["t"] for e in ev if e["event"] == "ready" and t_kill and e["t"] > t_kill), None)
+        rows.append(dict(arm=arm, seed=s, outcome=info["outcome"], kill_tick=state["killed"],
+                         server_restart_s=(t_ready - t_kill) if t_ready and t_kill else np.nan,
+                         longest_hold_s=float(held_run.max()) / 30.0, watchdog_ticks=log.watchdog,
+                         overruns=log.overruns))
+        traces[s] = tr
+        print(json.dumps(rows[-1]), flush=True)
+        time.sleep(1.0)
+    robot.close(); sup.stop()
+    return rows, traces
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    ap.add_argument("--kill_after_s", type=float, default=0.4)
+    ap.add_argument("--out", default="results/crash")
+    a = ap.parse_args()
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    all_rows, all_traces = [], {}
+    for i, arm in enumerate(["no_fault", "kill_hold", "kill_release"]):
+        rows, traces = run_arm(arm, a.seeds, 50070 + i, a.kill_after_s)
+        all_rows += rows; all_traces[arm] = traces
+    df = pd.DataFrame(all_rows); df.to_csv(out / "crash_demo.csv", index=False)
+    print(df.groupby("arm").outcome.value_counts().unstack(fill_value=0).to_string())
+    print(df.groupby("arm")[["server_restart_s", "longest_hold_s", "watchdog_ticks", "overruns"]].mean().round(2)
+          .to_string())
+
+    s = a.seeds[0]
+    fig, axes = plt.subplots(2, 1, figsize=(8, 4.6), dpi=150, sharex=True)
+    style = {"no_fault": ("#9c9c9c", "no fault"), "kill_hold": ("#257de0", "server killed, failsafe: hold grip"),
+             "kill_release": ("#e5484d", "server killed, failsafe: open hand")}
+    for arm, tr_by_seed in all_traces.items():
+        tr = tr_by_seed[s]; c, lab = style[arm]
+        axes[0].plot(tr.t, 100 * tr.obj_z, color=c, lw=2, label=lab)
+        axes[1].plot(tr.t, tr.grip_force, color=c, lw=2)
+        if arm != "no_fault":
+            wd = tr.t[tr.watchdog.astype(bool)]
+            if len(wd):
+                axes[0].axvspan(wd.min(), wd.max(), color=c, alpha=0.10, lw=0)
+    axes[0].set_ylabel("object height (cm)", fontsize=8, color="#666666")
+    axes[1].set_ylabel("grip force (N)", fontsize=8, color="#666666")
+    axes[1].set_xlabel("time (s), 30 Hz control loop", fontsize=8, color="#666666")
+    axes[0].legend(frameon=False, fontsize=7.5, loc="upper left")
+    for ax in axes:
+        ax.tick_params(labelsize=7, length=0)
+        for sp in ["top", "right"]:
+            ax.spines[sp].set_visible(False)
+        for sp in ["left", "bottom"]:
+            ax.spines[sp].set_color("#9c9c9c")
+    fig.suptitle(f"Policy server SIGKILLed mid-carry (seed {s}); shaded: watchdog active until the restarted server "
+                 "answers", x=0.01, ha="left", fontsize=9, color="#191919")
+    fig.tight_layout(rect=(0, 0, 1, 0.95)); fig.savefig(out / "crash_trace.png")
+
+
+if __name__ == "__main__":
+    main()

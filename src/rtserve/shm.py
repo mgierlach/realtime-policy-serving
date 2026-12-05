@@ -6,7 +6,7 @@ if seq_begin == seq_end == the expected seq (seqlock), so a slot overwritten mid
 """
 from __future__ import annotations
 
-from multiprocessing import shared_memory
+from multiprocessing import resource_tracker, shared_memory
 
 import numpy as np
 
@@ -27,6 +27,9 @@ class FrameRing:
             self.shm = shared_memory.SharedMemory(name=name, create=True, size=nbytes)
         else:
             self.shm = shared_memory.SharedMemory(name=name)
+            # Python < 3.13 registers attached segments with this process's resource tracker, which UNLINKS them when
+            # the process dies, so a crashed reader would delete the writer's live ring. Only the creator owns it.
+            resource_tracker.unregister(self.shm._name, "shared_memory")
         self.owner = create
         self.hdr = np.ndarray((n_slots, HDR), dtype=np.float64, buffer=self.shm.buf, offset=0)
         self.pix = np.ndarray((n_slots, cams, size, size, 3), dtype=np.uint8, buffer=self.shm.buf,
@@ -56,4 +59,7 @@ class FrameRing:
         del self.hdr, self.pix
         self.shm.close()
         if self.owner:
-            self.shm.unlink()
+            try:
+                self.shm.unlink()
+            except FileNotFoundError:
+                pass

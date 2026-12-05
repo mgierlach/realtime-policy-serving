@@ -12,6 +12,7 @@ message Observation {
   bytes tactile = 5;          // float32[72]
   uint32 frame_slot = 6;      // shared-memory ring slot holding this observation's images
   bool reset = 7;             // first observation of an episode: policy must clear its state
+  uint64 seed = 8;            // sim episode seed; used ONLY by the oracle replay backend (demos), never by policies
 }
 
 // Policy -> robot: action chunks on a long-lived stream.

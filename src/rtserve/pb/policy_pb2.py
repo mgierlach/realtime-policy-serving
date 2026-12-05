@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cpolicy.proto\x12\x07rtserve\"\x81\x01\n\x0bObservation\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x0f\n\x07\x65pisode\x18\x02 \x01(\x04\x12\x11\n\tt_capture\x18\x03 \x01(\x01\x12\r\n\x05state\x18\x04 \x01(\x0c\x12\x0f\n\x07tactile\x18\x05 \x01(\x0c\x12\x12\n\nframe_slot\x18\x06 \x01(\r\x12\r\n\x05reset\x18\x07 \x01(\x08\"\x94\x01\n\x0b\x41\x63tionChunk\x12\x0f\n\x07obs_seq\x18\x01 \x01(\x04\x12\x0f\n\x07\x65pisode\x18\x02 \x01(\x04\x12\x0e\n\x06t_recv\x18\x03 \x01(\x01\x12\x15\n\rt_infer_start\x18\x04 \x01(\x01\x12\x13\n\x0bt_infer_end\x18\x05 \x01(\x01\x12\t\n\x01n\x18\x06 \x01(\r\x12\x0b\n\x03\x64im\x18\x07 \x01(\r\x12\x0f\n\x07\x61\x63tions\x18\x08 \x01(\x0c\x32\x42\n\x06Policy\x12\x38\n\x06Stream\x12\x14.rtserve.Observation\x1a\x14.rtserve.ActionChunk(\x01\x30\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cpolicy.proto\x12\x07rtserve\"\x8f\x01\n\x0bObservation\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x0f\n\x07\x65pisode\x18\x02 \x01(\x04\x12\x11\n\tt_capture\x18\x03 \x01(\x01\x12\r\n\x05state\x18\x04 \x01(\x0c\x12\x0f\n\x07tactile\x18\x05 \x01(\x0c\x12\x12\n\nframe_slot\x18\x06 \x01(\r\x12\r\n\x05reset\x18\x07 \x01(\x08\x12\x0c\n\x04seed\x18\x08 \x01(\x04\"\x94\x01\n\x0b\x41\x63tionChunk\x12\x0f\n\x07obs_seq\x18\x01 \x01(\x04\x12\x0f\n\x07\x65pisode\x18\x02 \x01(\x04\x12\x0e\n\x06t_recv\x18\x03 \x01(\x01\x12\x15\n\rt_infer_start\x18\x04 \x01(\x01\x12\x13\n\x0bt_infer_end\x18\x05 \x01(\x01\x12\t\n\x01n\x18\x06 \x01(\r\x12\x0b\n\x03\x64im\x18\x07 \x01(\r\x12\x0f\n\x07\x61\x63tions\x18\x08 \x01(\x0c\x32\x42\n\x06Policy\x12\x38\n\x06Stream\x12\x14.rtserve.Observation\x1a\x14.rtserve.ActionChunk(\x01\x30\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,9 +32,9 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'policy_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
   _globals['_OBSERVATION']._serialized_start=26
-  _globals['_OBSERVATION']._serialized_end=155
-  _globals['_ACTIONCHUNK']._serialized_start=158
-  _globals['_ACTIONCHUNK']._serialized_end=306
-  _globals['_POLICY']._serialized_start=308
-  _globals['_POLICY']._serialized_end=374
+  _globals['_OBSERVATION']._serialized_end=169
+  _globals['_ACTIONCHUNK']._serialized_start=172
+  _globals['_ACTIONCHUNK']._serialized_end=320
+  _globals['_POLICY']._serialized_start=322
+  _globals['_POLICY']._serialized_end=388
 # @@protoc_insertion_point(module_scope)

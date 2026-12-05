@@ -12,7 +12,7 @@ from concurrent import futures
 import grpc
 import numpy as np
 
-from .backends import ACTBackend, HoldBackend
+from .backends import ACTBackend, HoldBackend, ReplayBackend
 from .pb import policy_pb2 as pb
 from .pb import policy_pb2_grpc as pbg
 from .shm import FrameRing
@@ -81,7 +81,7 @@ class PolicyService(pbg.PolicyServicer):
                 continue
             t_recv, obs = item
             if obs.reset or obs.episode != episode:
-                self.backend.reset(); episode = obs.episode
+                self.backend.reset(seed=obs.seed); episode = obs.episode
                 if self.ring is not None:          # the robot may have restarted and recreated the segment
                     self.ring.close(); self.ring = None
             got = self._ring().read(obs.frame_slot, obs.seq)
@@ -91,8 +91,9 @@ class PolicyService(pbg.PolicyServicer):
             frames, _ = got
             images = {c: frames[i] for i, c in enumerate(self.cams)}
             t0 = time.monotonic()
+            kw = {"seq": obs.seq} if isinstance(self.backend, ReplayBackend) else {}
             chunk = self.backend.predict(np.frombuffer(obs.state, np.float32), np.frombuffer(obs.tactile, np.float32),
-                                         images)
+                                         images, **kw)
             t1 = time.monotonic()
             delay = self.latency + (self.rng.uniform(0, self.jitter) if self.jitter else 0.0)
             if delay > 0:
@@ -116,7 +117,8 @@ def serve(backend, port: int, ring_name: str, ring_slots: int, cams, size, laten
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--backend", choices=["hold", "act"], default="hold")
+    ap.add_argument("--backend", choices=["hold", "act", "replay"], default="hold")
+    ap.add_argument("--split", default="fragile")
     ap.add_argument("--ckpt", default=None)
     ap.add_argument("--port", type=int, default=50051)
     ap.add_argument("--ring", default="rtserve_frames")
@@ -126,7 +128,8 @@ def main():
     ap.add_argument("--latency_ms", type=float, default=0.0)
     ap.add_argument("--jitter_ms", type=float, default=0.0)
     a = ap.parse_args()
-    backend = ACTBackend(a.ckpt) if a.backend == "act" else HoldBackend()
+    backend = {"act": lambda: ACTBackend(a.ckpt), "hold": HoldBackend,
+               "replay": lambda: ReplayBackend(split=a.split)}[a.backend]()
     server, _ = serve(backend, a.port, a.ring, a.ring_slots, tuple(a.cams), a.size, a.latency_ms, a.jitter_ms)
     print(f"policy server ({a.backend}) on :{a.port}, injected latency {a.latency_ms} ms", flush=True)
     server.wait_for_termination()

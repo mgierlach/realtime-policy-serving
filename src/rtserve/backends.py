@@ -13,7 +13,7 @@ class HoldBackend:
 
     n = 30
 
-    def reset(self):
+    def reset(self, seed=None):
         pass
 
     def predict(self, state: np.ndarray, tactile: np.ndarray, images: dict[str, np.ndarray]) -> np.ndarray:
@@ -41,7 +41,7 @@ class ACTBackend:
         self.cams = tuple(self.meta["cameras"])
         self.n = self.policy.config.chunk_size
 
-    def reset(self):
+    def reset(self, seed=None):
         self.policy.reset()
 
     def predict(self, state, tactile, images):
@@ -57,3 +57,40 @@ class ACTBackend:
             chunk = self.policy.predict_action_chunk(self.pre(b))          # [1, n, 7], normalised
             chunk = self.post(chunk)
         return chunk.squeeze(0).float().cpu().numpy()
+
+
+class ReplayBackend:
+    """Oracle for demos and plumbing tests: serves the privileged scripted expert's trajectory for the episode seed.
+
+    Time-indexed: the chunk for observation `seq` starts at trajectory step idx0 + (seq - seq0). A fresh server (e.g.
+    after a crash) re-localises once by nearest joint state, so it resumes where the robot actually is.
+    """
+
+    n = 30
+
+    def __init__(self, split: str = "fragile"):
+        self.split, self.seed, self.anchor = split, None, None
+
+    def reset(self, seed=None):
+        from tacsim.env import TacSimEnv
+        from tacsim.expert import ScriptedExpert
+
+        if seed is None or seed == self.seed:
+            self.anchor = None
+            return
+        env = TacSimEnv(cameras=(), split=self.split)
+        env.reset(seed=int(seed))
+        frames, _ = ScriptedExpert(env, mode="privileged").rollout(record=True)
+        self.states = np.stack([f[0]["state"] for f in frames])
+        self.actions = np.stack([f[1] for f in frames]).astype(np.float32)
+        self.phases = [f[2]["phase"] for f in frames]
+        self.seed, self.anchor = seed, None
+
+    def predict(self, state, tactile, images, seq: int = 0):
+        if self.anchor is None:
+            d = np.linalg.norm(self.states[:, :6] - state[:6], axis=1)
+            near = np.flatnonzero(d <= d.min() + 1e-3)
+            self.anchor = (int(near[0]), seq)
+        i = self.anchor[0] + (seq - self.anchor[1])
+        idx = np.clip(np.arange(i, i + self.n), 0, len(self.actions) - 1)
+        return self.actions[idx]

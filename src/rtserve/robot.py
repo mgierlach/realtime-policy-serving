@@ -50,24 +50,27 @@ class TickLog:
     ticks: int = 0
     step_ms: list = field(default_factory=list)       # physics + rendering of one tick
     publish_ms: list = field(default_factory=list)    # shm write + message build
+    trace: list = field(default_factory=list)         # per tick: t, connected, held, watchdog, grip force, object z
 
 
 class Robot:
     def __init__(self, addr: str = "127.0.0.1:50051", hz: float = 30.0, mode: str = "async", n_exec: int = 8,
                  blend: int = 4, cams=("front", "wrist"), size: int = 128, split: str = "fragile",
                  ring: str = "rtserve_frames", ring_slots: int = 8, watchdog_ms: float = 500.0,
-                 health_path: str | None = None, tactile_noise: dict | None = None, camera_fps: float = 60.0):
+                 health_path: str | None = None, tactile_noise: dict | None = None, camera_fps: float = 60.0,
+                 failsafe: str = "hold"):
         self.addr, self.period, self.mode, self.n_exec, self.blend = addr, 1.0 / hz, mode, n_exec, blend
-        self.cams, self.watchdog = tuple(cams), watchdog_ms / 1000
+        self.cams, self.watchdog, self.failsafe = tuple(cams), watchdog_ms / 1000, failsafe
         # physics without rendering; cameras run in their own thread at camera_fps (see camera.py)
         self.env = TacSimEnv(cameras=(), split=split, tactile_noise=tactile_noise)
         self.camera = SimCamera(self.env.m, self.env.d, self.cams, size, fps=camera_fps)
         self.ring = FrameRing(ring, ring_slots, len(self.cams), size, create=True)
         self.outbox, self.chunks = Latest(), Latest()
-        self.health_path, self.episode = health_path, 0
+        self.health_path, self.episode, self.seed = health_path, 0, 0
         self.connected, self._stop = False, threading.Event()
         self._t_capture = {}
         self.frame_age_ms: list[float] = []
+        self.on_tick = None                 # optional callback(k, info), e.g. for fault injection
         threading.Thread(target=self._link, daemon=True).start()
 
     # ------------------------------------------------------------- transport (with reconnect)
@@ -104,11 +107,12 @@ class Robot:
         self.frame_age_ms.append(1000 * (time.monotonic() - t_capture))
         self.outbox.put(pb.Observation(seq=seq, episode=self.episode, t_capture=t_capture,
                                        state=obs["state"].tobytes(), tactile=obs["tactile"].reshape(-1).tobytes(),
-                                       frame_slot=slot, reset=reset))
+                                       frame_slot=slot, reset=reset, seed=self.seed))
 
     # ------------------------------------------------------------- control loop
     def run_episode(self, seed: int, max_ticks: int = 400) -> tuple[dict, TickLog]:
         self.episode += 1
+        self.seed = seed
         self._t_capture = {}
         with self.camera.stepping():
             obs, info = self.env.reset(seed=seed)
@@ -172,16 +176,24 @@ class Robot:
                     if i + 1 >= min(self.n_exec, len(cur.actions)):
                         sync_req, sync_start = None, None   # request the next chunk on the next tick
             log.publish_ms.append(1000 * (time.monotonic() - tp))
+            was_held = a is None
             if a is None:
                 a = hold; log.held += 1
-                if now - last_chunk_t > self.watchdog:
+                wd = now - last_chunk_t > self.watchdog
+                if wd:
                     log.watchdog += 1                        # policy silent: hold joints and grip, never release
+                    if self.failsafe == "release":           # naive failsafe, for contrast only: open the hand
+                        a = hold.copy(); a[5], a[6] = 1.2, 1.0
             else:
                 hold = np.asarray(a, dtype=np.float32)
             ts = time.monotonic()
             with self.camera.stepping():
-                obs, _, term, trunc, info = self.env.step(hold if a is hold else a)
+                obs, _, term, trunc, info = self.env.step(a)
             log.step_ms.append(1000 * (time.monotonic() - ts))
+            log.trace.append((now - t0, self.connected, was_held, now - last_chunk_t > self.watchdog,
+                              float(info["grip_force"]), float(info["object_pos"][2])))
+            if self.on_tick is not None:
+                self.on_tick(k, info)
             if term or trunc:
                 break
         return info, log

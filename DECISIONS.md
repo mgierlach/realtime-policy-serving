@@ -56,3 +56,32 @@
 | sync | 222 ms | 370 ms | 20% |
 
 - The full success-vs-latency experiment needs the trained ACT policy (A2), and is pending.
+
+## Robustness bug: a crashed reader deleted the writer's shared memory (fixed, 2026-12-05)
+- Symptom: in the crash demo the restarted server never served again. The robot's watchdog held the grip correctly,
+  but only until the episode timed out.
+- Cause: Python < 3.13 registers *attached* `SharedMemory` segments with the attaching process's resource tracker.
+  When the server process was SIGKILLed, its tracker **unlinked the robot's live frame ring**, so the restarted server
+  couldn't attach.
+- Fix: the reader unregisters the segment from its tracker, so only the creator (the robot) owns it.
+  Regression test `tests/test_shm.py::test_reader_process_crash_does_not_unlink_ring` runs the reader in a separate
+  interpreter, because a `multiprocessing` child shares the parent's tracker and would not reproduce the bug. The test
+  fails without the fix.
+- Second bug found by the same demo: the trace's "held" flag used `a is hold`, but `np.asarray(a)` returns the same
+  object, so it was always true. It's now an explicit flag.
+
+## Crash demo, first pass (replay oracle backend, 5 seeds; NOT final)
+- `scripts/crash_demo.py`: SIGKILL the supervised server 0.4 s after lift-off.
+
+| arm | outcomes | mean server restart | mean longest hold |
+|---|---|---|---|
+| no fault | 4 success, 1 timeout | n/a | 0.88 s |
+| kill + hold | **5/5 success** | **0.62 s** | 1.46 s |
+| kill + release | 4 success, 1 dropped | 13.1 s (outlier) | 2.0 s |
+
+- Open questions to check before using these numbers:
+  1. Why does "release" mostly still succeed? The kill timing (0.4 s after lift) probably lands during lowering, or the
+     open-hand command arrives after placement. Kill on a carry-phase tick instead.
+  2. Why did one no-fault episode time out? The start-up hold (the server computes the expert rollout at reset, so
+     the watchdog fires about 11 ticks) shifts the trajectory, so the oracle should be warmed before the episode starts.
+  3. Where does the 13 s restart outlier come from? Possibly the CPU is contended by the 4 background jobs. Log the spawn-to-ready time.
