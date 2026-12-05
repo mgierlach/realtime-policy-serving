@@ -85,3 +85,13 @@
   2. Why did one no-fault episode time out? The start-up hold (the server computes the expert rollout at reset, so
      the watchdog fires about 11 ticks) shifts the trajectory, so the oracle should be warmed before the episode starts.
   3. Where does the 13 s restart outlier come from? Possibly the CPU is contended by the 4 background jobs. Log the spawn-to-ready time.
+
+## Quiet-machine reruns (2026-12-06)
+- ACT backend now decodes the log-space gripper channel when `train_meta.json` has `grip_log` (touchpolicy's fix).
+- Running the ACT backend: lerobot lives in the contact-rich-manipulation venv, which pins protobuf 6.33, while this
+  repo's stubs were generated for protobuf 7 (the runtime refuses older versions). Not changing either environment:
+  the ACT sweep runs under the sim venv with `PYTHONPATH` pointing at a copy of `rtserve` whose stubs were regenerated
+  with grpcio-tools 1.75.1 (protobuf 6.31 gencode). The wire format is the same; only the Python glue differs.
+  Production fix: one pinned protobuf across both, or the policy server in its own venv (it is already a separate process).
+- Serving runs ACT chunks with the robot's own async crossfade, not ACT temporal ensembling (touchpolicy's eval mode),
+  so absolute ACT success here is not comparable to section 6 of the report. What's measured is the latency effect.

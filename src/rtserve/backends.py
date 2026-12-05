@@ -56,7 +56,10 @@ class ACTBackend:
         with t.no_grad():
             chunk = self.policy.predict_action_chunk(self.pre(b))          # [1, n, 7], normalised
             chunk = self.post(chunk)
-        return chunk.squeeze(0).float().cpu().numpy()
+        out = chunk.squeeze(0).float().cpu().numpy()
+        if self.meta.get("grip_log"):          # touchpolicy trains the gripper channel in log space (see its DECISIONS)
+            out[:, 6] = np.exp(out[:, 6])
+        return out
 
 
 class ReplayBackend:
