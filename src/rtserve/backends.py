@@ -62,14 +62,16 @@ class ACTBackend:
 class ReplayBackend:
     """Oracle for demos and plumbing tests: serves the privileged scripted expert's trajectory for the episode seed.
 
-    Time-indexed: the chunk for observation `seq` starts at trajectory step idx0 + (seq - seq0). A fresh server (e.g.
-    after a crash) re-localises once by nearest joint state, so it resumes where the robot actually is.
+    Tracking oracle: every call localises the robot on the expert trajectory (dead-reckoning from the last call,
+    corrected by nearest joint state), so it resumes correctly after holds, sync waits and server restarts.
     """
 
     n = 30
 
-    def __init__(self, split: str = "fragile"):
-        self.split, self.seed, self.anchor = split, None, None
+    def __init__(self, split: str = "fragile", progress: str = "time", n_exec: int = 8):
+        # progress="time": localise by dead-reckoning + state (async, time-aligned chunks)
+        # progress="count": the robot executes exactly n_exec actions per chunk (sync), so advance by n_exec
+        self.split, self.seed, self.anchor, self.progress, self.n_exec = split, None, None, progress, n_exec
 
     def reset(self, seed=None):
         from tacsim.env import TacSimEnv
@@ -87,10 +89,18 @@ class ReplayBackend:
         self.seed, self.anchor = seed, None
 
     def predict(self, state, tactile, images, seq: int = 0):
-        if self.anchor is None:
-            d = np.linalg.norm(self.states[:, :6] - state[:6], axis=1)
-            near = np.flatnonzero(d <= d.min() + 1e-3)
-            self.anchor = (int(near[0]), seq)
-        i = self.anchor[0] + (seq - self.anchor[1])
-        idx = np.clip(np.arange(i, i + self.n), 0, len(self.actions) - 1)
+        d = np.linalg.norm(self.states[:, :6] - state[:6], axis=1)
+        if self.anchor is None:                           # fresh episode or fresh server: global localisation
+            j = int(np.flatnonzero(d <= d.min() + 1e-3)[0])
+        elif self.progress == "count":
+            j = min(self.anchor[0] + self.n_exec, len(d) - 1)
+        else:
+            # dead-reckon from the last anchor, then correct by state inside a window behind it (the robot may have
+            # been holding: sync waits, watchdog) with a small pull towards the dead-reckoned index
+            pred = self.anchor[0] + (seq - self.anchor[1])
+            lo, hi = max(0, pred - 60), min(len(d), pred + 3)
+            w = np.arange(lo, hi)
+            j = int(w[np.argmin(d[lo:hi] + 1e-3 * np.abs(w - pred))]) if hi > lo else len(d) - 1
+        self.anchor = (j, seq)
+        idx = np.clip(np.arange(j, j + self.n), 0, len(self.actions) - 1)
         return self.actions[idx]

@@ -119,6 +119,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["hold", "act", "replay"], default="hold")
     ap.add_argument("--split", default="fragile")
+    ap.add_argument("--progress", choices=["time", "count"], default="time", help="replay oracle only")
+    ap.add_argument("--n_exec", type=int, default=8, help="replay oracle only")
     ap.add_argument("--ckpt", default=None)
     ap.add_argument("--port", type=int, default=50051)
     ap.add_argument("--ring", default="rtserve_frames")
@@ -129,7 +131,7 @@ def main():
     ap.add_argument("--jitter_ms", type=float, default=0.0)
     a = ap.parse_args()
     backend = {"act": lambda: ACTBackend(a.ckpt), "hold": HoldBackend,
-               "replay": lambda: ReplayBackend(split=a.split)}[a.backend]()
+               "replay": lambda: ReplayBackend(split=a.split, progress=a.progress, n_exec=a.n_exec)}[a.backend]()
     server, _ = serve(backend, a.port, a.ring, a.ring_slots, tuple(a.cams), a.size, a.latency_ms, a.jitter_ms)
     print(f"policy server ({a.backend}) on :{a.port}, injected latency {a.latency_ms} ms", flush=True)
     server.wait_for_termination()

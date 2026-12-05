@@ -51,6 +51,8 @@ class TickLog:
     step_ms: list = field(default_factory=list)       # physics + rendering of one tick
     publish_ms: list = field(default_factory=list)    # shm write + message build
     trace: list = field(default_factory=list)         # per tick: t, connected, held, watchdog, grip force, object z
+    actions: list = field(default_factory=list)       # executed actions (for smoothness)
+    warmup_ms: float = 0.0
 
 
 class Robot:
@@ -58,11 +60,12 @@ class Robot:
                  blend: int = 4, cams=("front", "wrist"), size: int = 128, split: str = "fragile",
                  ring: str = "rtserve_frames", ring_slots: int = 8, watchdog_ms: float = 500.0,
                  health_path: str | None = None, tactile_noise: dict | None = None, camera_fps: float = 60.0,
-                 failsafe: str = "hold"):
+                 failsafe: str = "hold", max_steps: int = 600):
         self.addr, self.period, self.mode, self.n_exec, self.blend = addr, 1.0 / hz, mode, n_exec, blend
         self.cams, self.watchdog, self.failsafe = tuple(cams), watchdog_ms / 1000, failsafe
         # physics without rendering; cameras run in their own thread at camera_fps (see camera.py)
-        self.env = TacSimEnv(cameras=(), split=split, tactile_noise=tactile_noise)
+        # generous step budget: slowness (sync waits, watchdog holds) is reported as duration, not as a timeout
+        self.env = TacSimEnv(cameras=(), split=split, tactile_noise=tactile_noise, max_steps=max_steps)
         self.camera = SimCamera(self.env.m, self.env.d, self.cams, size, fps=camera_fps)
         self.ring = FrameRing(ring, ring_slots, len(self.cams), size, create=True)
         self.outbox, self.chunks = Latest(), Latest()
@@ -110,7 +113,7 @@ class Robot:
                                        frame_slot=slot, reset=reset, seed=self.seed))
 
     # ------------------------------------------------------------- control loop
-    def run_episode(self, seed: int, max_ticks: int = 400) -> tuple[dict, TickLog]:
+    def run_episode(self, seed: int, max_ticks: int = 600, warmup_timeout: float = 60.0) -> tuple[dict, TickLog]:
         self.episode += 1
         self.seed = seed
         self._t_capture = {}
@@ -121,8 +124,23 @@ class Robot:
             time.sleep(0.005)
         hold = np.r_[self.env.home, 1.0].astype(np.float32)
         hold[6] = 0.3
-        log, cur, prev, switch_k, seen = TickLog(), None, None, -10**9, self.chunks.version
-        sync_req, sync_start, last_chunk_t = None, None, time.monotonic()
+        log = TickLog()
+        # warm-up handshake: send the reset observation and wait (clock not started) until the policy has answered
+        # once, so model loading / first-call compilation never happens inside the real-time loop
+        seen = self.chunks.version
+        tw = time.monotonic()
+        self._publish(0, obs, tw, reset=True)
+        first = None
+        while time.monotonic() - tw < warmup_timeout:
+            item, seen = self.chunks.get_newer(seen, timeout=0.2)
+            if item is not None and item.episode == self.episode:
+                first = item
+                break
+        log.warmup_ms = 1000 * (time.monotonic() - tw)
+        cur, prev, switch_k = first, None, -10**9
+        if first is not None:
+            self._t_capture[(self.episode, 0)] = time.monotonic()   # warm-up wait is not action age
+        sync_req, sync_start, last_chunk_t = (0 if first is not None else None), None, time.monotonic()
         t0 = time.monotonic()
         for k in range(max_ticks):
             target = t0 + k * self.period
@@ -147,7 +165,8 @@ class Robot:
                 log.infer_ms.append(item.infer_ms); log.rtt_ms.append(item.rtt_ms)
             tp = time.monotonic()
             if self.mode == "async":
-                self._publish(k, obs, t_capture, reset=(k == 0))
+                if k > 0:
+                    self._publish(k, obs, t_capture)
                 a = None
                 if cur is not None:
                     i = k - cur.obs_seq
@@ -157,7 +176,7 @@ class Robot:
                             j = k - prev.obs_seq
                             if 0 <= j < len(prev.actions):
                                 w = (k - switch_k + 1) / (self.blend + 1)
-                                a = (1 - w) * prev.actions[j] + w * a
+                                a = a + (1 - w) * (prev.actions[j] - a)   # bit-exact when the chunks agree
                         log.action_age_ms.append(1000 * (now - self._t_capture.get((self.episode, cur.obs_seq), now)))
                     else:
                         log.stale += 1
@@ -165,7 +184,8 @@ class Robot:
                 a = None
                 if sync_req is None:
                     sync_req = k
-                    self._publish(k, obs, t_capture, reset=(k == 0))
+                    if k > 0:
+                        self._publish(k, obs, t_capture)
                 if cur is not None and cur.obs_seq == sync_req:
                     if sync_start is None:
                         sync_start = k
@@ -185,7 +205,8 @@ class Robot:
                     if self.failsafe == "release":           # naive failsafe, for contrast only: open the hand
                         a = hold.copy(); a[5], a[6] = 1.2, 1.0
             else:
-                hold = np.asarray(a, dtype=np.float32)
+                hold = np.array(a, dtype=np.float32)
+            log.actions.append(np.array(a, dtype=np.float32))
             ts = time.monotonic()
             with self.camera.stepping():
                 obs, _, term, trunc, info = self.env.step(a)

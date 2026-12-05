@@ -16,10 +16,9 @@ import pandas as pd
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from rtserve.backends import ReplayBackend
 from rtserve.robot import Robot
 from rtserve.supervisor import Supervisor
-
-LIFT_Z = 0.06          # object centre height that means "in the air"
 
 
 def run_arm(arm: str, seeds, port: int, kill_after_s: float):
@@ -29,14 +28,16 @@ def run_arm(arm: str, seeds, port: int, kill_after_s: float):
                   failsafe="release" if arm == "kill_release" else "hold")
     rows, traces = [], {}
     for s in seeds:
-        state = {"lift_t": None, "killed": None}
+        # kill tick: a few ticks into the expert's carry phase (with the warm-up handshake, robot tick == trajectory
+        # step in async mode), so the object is in the air and moving when the server dies
+        oracle = ReplayBackend(); oracle.reset(seed=s)
+        carry = oracle.phases.index("carry") if "carry" in oracle.phases else len(oracle.phases) // 2
+        state = {"killed": None, "kill_at": carry + int(kill_after_s * 30)}
 
         def hook(k, info, state=state):
             if arm == "no_fault" or state["killed"] is not None:
                 return
-            if info["object_pos"][2] > LIFT_Z and state["lift_t"] is None:
-                state["lift_t"] = time.monotonic()
-            if state["lift_t"] is not None and time.monotonic() - state["lift_t"] > kill_after_s:
+            if k >= state["kill_at"]:
                 state["killed"] = k
                 sup.kill()
 
@@ -47,9 +48,12 @@ def run_arm(arm: str, seeds, port: int, kill_after_s: float):
         held_run = tr.held.astype(int).groupby((tr.held != tr.held.shift()).cumsum()).transform("size") * tr.held
         ev = sup.events[n_events:]
         t_kill = next((e["t"] for e in ev if e["event"] == "inject_kill"), None)
+        t_spawn = next((e["t"] for e in ev if e["event"] == "spawn" and t_kill and e["t"] > t_kill), None)
         t_ready = next((e["t"] for e in ev if e["event"] == "ready" and t_kill and e["t"] > t_kill), None)
         rows.append(dict(arm=arm, seed=s, outcome=info["outcome"], kill_tick=state["killed"],
                          server_restart_s=(t_ready - t_kill) if t_ready and t_kill else np.nan,
+                         spawn_to_ready_s=(t_ready - t_spawn) if t_ready and t_spawn else np.nan,
+                         obj_z_at_end=float(info["object_pos"][2]),
                          longest_hold_s=float(held_run.max()) / 30.0, watchdog_ticks=log.watchdog,
                          overruns=log.overruns))
         traces[s] = tr
@@ -61,8 +65,8 @@ def run_arm(arm: str, seeds, port: int, kill_after_s: float):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
-    ap.add_argument("--kill_after_s", type=float, default=0.4)
+    ap.add_argument("--seeds", type=int, nargs="+", default=list(range(50_000, 50_010)))
+    ap.add_argument("--kill_after_s", type=float, default=0.2, help="seconds into the carry phase")
     ap.add_argument("--out", default="results/crash")
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
@@ -72,7 +76,8 @@ def main():
         all_rows += rows; all_traces[arm] = traces
     df = pd.DataFrame(all_rows); df.to_csv(out / "crash_demo.csv", index=False)
     print(df.groupby("arm").outcome.value_counts().unstack(fill_value=0).to_string())
-    print(df.groupby("arm")[["server_restart_s", "longest_hold_s", "watchdog_ticks", "overruns"]].mean().round(2)
+    print(df.groupby("arm")[["server_restart_s", "spawn_to_ready_s", "longest_hold_s", "watchdog_ticks", "overruns"]]
+          .mean().round(2)
           .to_string())
 
     s = a.seeds[0]
