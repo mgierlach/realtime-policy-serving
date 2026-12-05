@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package rtserve;
+
+// Robot -> policy: fire-and-forget observations. Images travel through shared memory; the message carries
+// the ring-buffer slot and capture time, not the pixels.
+message Observation {
+  uint64 seq = 1;             // monotonically increasing per episode
+  uint64 episode = 2;
+  double t_capture = 3;       // robot monotonic clock (s) when the camera frame was captured
+  bytes state = 4;            // float32[7]
+  bytes tactile = 5;          // float32[72]
+  uint32 frame_slot = 6;      // shared-memory ring slot holding this observation's images
+  bool reset = 7;             // first observation of an episode: policy must clear its state
+}
+
+// Policy -> robot: action chunks on a long-lived stream.
+message ActionChunk {
+  uint64 obs_seq = 1;         // the observation this chunk was computed from
+  uint64 episode = 2;
+  double t_recv = 3;          // policy-side clocks (s) for latency accounting
+  double t_infer_start = 4;
+  double t_infer_end = 5;
+  uint32 n = 6;               // actions in the chunk
+  uint32 dim = 7;
+  bytes actions = 8;          // float32[n * dim], action k is meant for control step obs_seq + k
+}
+
+service Policy {
+  rpc Stream(stream Observation) returns (stream ActionChunk);
+}

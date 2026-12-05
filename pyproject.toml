@@ -1,0 +1,32 @@
+[project]
+name = "rtserve"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "grpcio>=1.86.0",
+    "grpcio-tools>=1.86.0",
+    "numpy>=2.5.5",
+    "protobuf>=7.36.2",
+    "tacsim",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.uv.sources]
+tacsim = { path = "../contact-rich-manipulation/packages/tacsim", editable = true }
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["src/rtserve/pb"]
+
+[tool.ruff.lint]
+ignore = ["C408", "E701", "E702"]
