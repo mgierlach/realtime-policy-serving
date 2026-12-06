@@ -35,7 +35,26 @@ measures what latency does to a manipulation policy and engineers the loop so la
 | chunk blend not bit-exact; 1-ulp action differences flipped outcomes | `a + (1−w)(prev−a)` | async replay reproduces the expert tick for tick |
 
 ## Results
-RESULTS_PLACEHOLDER
+Idle machine, 2026-12-06. Full tables: `results/*/summary.csv`, `results/crash/crash_demo.csv`.
+
+| replay oracle, 20 seeds | 0 ms | 100 ms | 200 ms | 300 ms |
+|---|---|---|---|---|
+| async success / episode time | 85% / 7.3 s | 85% / 7.3 s | 85% / 7.3 s | 85% / 7.3 s |
+| sync success / episode time | 85% / 7.9 s | 80% / 9.8 s | 80% / 11.4 s | 75% / 12.5 s |
+
+- **Async with time-aligned chunks hides up to 300 ms of inference latency completely.** In sync mode the robot stands
+  still for 54% of ticks at 300 ms.
+- **Crash recovery (SIGKILL mid-carry, 10 seeds per arm):** no fault 9/10; 0.1 s outage 9/10 (the chunk buffer rides
+  through it); 1.5 s outage with the hold failsafe 9/10; the same outage with an open-hand failsafe 6/10, with 4 drops.
+  Server spawn-to-ready takes 0.09 s.
+- **ACT vision+touch backend, 30 seeds:** success is at the policy's floor (0–13%) everywhere, so there is no
+  latency slope to read. The finding is an interaction instead: async at 0 ms replaces the chunk on every tick, and
+  ACT fails to grasp in 24/30 episodes. At 100 ms or more each chunk runs for a few ticks and grasping comes back.
+  Newest-chunk-wins is wrong for chunked policies; the robot needs a minimum execution horizon or temporal ensembling.
+  That is the next change here.
+- Known issue: the kill-to-ready time logged in the crash demo is wrong for 4/10 kill_short episodes (~63 s while the
+  episode succeeded). It looks like event matching across restarts, so spawn-to-ready is reported instead.
+
 
 ## Run it
 ```bash

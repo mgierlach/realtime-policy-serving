@@ -2,3 +2,4 @@
 __pycache__/
 runs/
 *.egg-info/
+logs/
