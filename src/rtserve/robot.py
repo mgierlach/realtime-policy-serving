@@ -5,6 +5,11 @@ Action-chunk execution modes
   async: publish every tick. Always execute the newest chunk, time-aligned (action index = now_seq - chunk.obs_seq),
          with a linear crossfade over `blend` ticks when a newer chunk replaces the old one. If the newest chunk is
          exhausted, hold (counted as stale).
+         Options for chunked learned policies (2026-12-06; "newest chunk wins" at low latency re-plans every tick,
+         which made ACT fail to grasp, see DECISIONS):
+           min_exec=N  keep executing the current chunk for at least N ticks before switching to a newer one
+           ensemble=m  ACT-style temporal ensembling on the robot: average every live chunk's action for this tick,
+                       weight exp(-m*i) with i=0 for the oldest chunk (ACT's convention); crossfade unused
 Watchdog: if no chunk has arrived for `watchdog_ms`, hold the last joint targets and grip (never open the hand),
 and keep publishing until the policy comes back.
 """
@@ -60,9 +65,10 @@ class Robot:
                  blend: int = 4, cams=("front", "wrist"), size: int = 128, split: str = "fragile",
                  ring: str = "rtserve_frames", ring_slots: int = 8, watchdog_ms: float = 500.0,
                  health_path: str | None = None, tactile_noise: dict | None = None, camera_fps: float = 60.0,
-                 failsafe: str = "hold", max_steps: int = 600):
+                 failsafe: str = "hold", max_steps: int = 600, min_exec: int = 1, ensemble: float | None = None):
         self.addr, self.period, self.mode, self.n_exec, self.blend = addr, 1.0 / hz, mode, n_exec, blend
         self.cams, self.watchdog, self.failsafe = tuple(cams), watchdog_ms / 1000, failsafe
+        self.min_exec, self.ensemble = max(1, int(min_exec)), ensemble
         # physics without rendering; cameras run in their own thread at camera_fps (see camera.py)
         # generous step budget: slowness (sync waits, watchdog holds) is reported as duration, not as a timeout
         self.env = TacSimEnv(cameras=(), split=split, tactile_noise=tactile_noise, max_steps=max_steps)
@@ -137,7 +143,8 @@ class Robot:
                 first = item
                 break
         log.warmup_ms = 1000 * (time.monotonic() - tw)
-        cur, prev, switch_k = first, None, -10**9
+        cur, prev, switch_k, pending = first, None, -10**9, None
+        live = [first] if first is not None else []          # chunks for temporal ensembling, oldest first
         if first is not None:
             self._t_capture[(self.episode, 0)] = time.monotonic()   # warm-up wait is not action age
         sync_req, sync_start, last_chunk_t = (0 if first is not None else None), None, time.monotonic()
@@ -161,14 +168,31 @@ class Robot:
             # newest chunk for this episode
             item, seen = self.chunks.get_newer(seen, timeout=0.0)
             if item is not None and item.episode == self.episode:
-                prev, cur, switch_k, last_chunk_t = cur, item, k, item.t_arrive
+                last_chunk_t = item.t_arrive
                 log.infer_ms.append(item.infer_ms); log.rtt_ms.append(item.rtt_ms)
+                pending = item
+                if self.ensemble is not None:
+                    live.append(item)
+            if pending is not None:
+                exhausted = cur is None or not (0 <= k - cur.obs_seq < len(cur.actions))
+                if self.mode != "async" or k - switch_k >= self.min_exec or exhausted:
+                    prev, cur, switch_k, pending = cur, pending, k, None
             tp = time.monotonic()
             if self.mode == "async":
                 if k > 0:
                     self._publish(k, obs, t_capture)
                 a = None
-                if cur is not None:
+                if self.ensemble is not None:
+                    live = [c for c in live if k - c.obs_seq < len(c.actions)]
+                    acts = [(c.actions[k - c.obs_seq], c) for c in live if 0 <= k - c.obs_seq]
+                    if acts:
+                        w = np.exp(-self.ensemble * np.arange(len(acts)))
+                        a = (np.stack([x for x, _ in acts]) * w[:, None]).sum(0) / w.sum()
+                        newest = acts[-1][1]
+                        log.action_age_ms.append(1000 * (now - self._t_capture.get((self.episode, newest.obs_seq), now)))
+                    else:
+                        log.stale += 1
+                elif cur is not None:
                     i = k - cur.obs_seq
                     if 0 <= i < len(cur.actions):
                         a = cur.actions[i]

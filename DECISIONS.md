@@ -95,3 +95,25 @@
   Production fix: one pinned protobuf across both, or the policy server in its own venv (it is already a separate process).
 - Serving runs ACT chunks with the robot's own async crossfade, not ACT temporal ensembling (touchpolicy's eval mode),
   so absolute ACT success here is not comparable to section 6 of the report. What's measured is the latency effect.
+
+## Fix: chunk switching for learned chunked policies (2026-12-06)
+- Problem (quiet-machine sweep): with a fast server, async "newest chunk wins" re-plans every tick, and ACT failed to
+  grasp in 24/30 episodes at 0 ms. This matches touchpolicy's offline "replan every step" (100% not grasped).
+- Two robot-side options (`Robot(min_exec=..., ensemble=...)`, `latency_sweep.py --min_exec/--ensemble`). The defaults
+  keep the old behaviour exactly.
+  - `min_exec=N`: a newer chunk waits until the current one has run N ticks (or is exhausted). It is still
+    time-aligned when it takes over, and the 4-tick crossfade still applies.
+  - `ensemble=m`: every live chunk that covers this tick contributes, weighted exp(-m·i) with i=0 for the oldest
+    (ACT's convention). Stale chunks drop out when they run past their end.
+- ACT vision_touch, async, 30 seeds:
+  | switching | 0 ms not grasped | 0 ms jerk | 0 ms duration | success 0/100/300 ms |
+  |---|---|---|---|---|
+  | newest wins | 24/30 | 0.0099 | 17.7 s | 0 / 13 / 10% |
+  | min_exec 8 | 5/30 | 0.0026 | 6.9 s | 10 / 10 / 13% |
+  | ensemble 0.01 | 0/30 | 0.0016 | 5.0 s | 10 / 10 / 17% |
+- Replay oracle, 20 seeds, 0 and 300 ms: 17 success / 2 crushed / 1 timeout with either option, identical to before.
+  So no regression when chunks agree.
+- Success stays at the policy's offline level (crushing; touchpolicy A2). The serving layer can stop a policy being
+  broken by its loop, but it can't make the policy better than it is offline.
+- Recommendation for deployment: robot-side ensembling for ACT-style policies (smoothest, no not-grasped);
+  `min_exec` ≈ the training `n_action_steps` for policies trained without ensembling.

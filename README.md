@@ -50,8 +50,9 @@ Idle machine, 2026-12-06. Full tables: `results/*/summary.csv`, `results/crash/c
 - **ACT vision+touch backend, 30 seeds:** success is at the policy's floor (0–13%) everywhere, so there is no
   latency slope to read. The finding is an interaction instead: async at 0 ms replaces the chunk on every tick, and
   ACT fails to grasp in 24/30 episodes. At 100 ms or more each chunk runs for a few ticks and grasping comes back.
-  Newest-chunk-wins is wrong for chunked policies; the robot needs a minimum execution horizon or temporal ensembling.
-  That is the next change here.
+  Newest-chunk-wins is wrong for chunked policies. **Fixed:** with robot-side temporal ensembling (`ensemble=0.01`),
+  not-grasped at 0 ms drops from 24/30 to 0/30, jerk falls 6× and episodes take 5.0 s instead of 17.7 s; `min_exec=8`
+  gets 5/30. Replay results are identical with either option. Details in DECISIONS.
 - Known issue: the kill-to-ready time logged in the crash demo is wrong for 4/10 kill_short episodes (~63 s while the
   episode succeeded). It looks like event matching across restarts, so spawn-to-ready is reported instead.
 

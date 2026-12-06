@@ -35,6 +35,8 @@ def main():
     ap.add_argument("--seeds", type=int, default=20)
     ap.add_argument("--seed0", type=int, default=50_000)
     ap.add_argument("--out", default="results/latency_replay")
+    ap.add_argument("--min_exec", type=int, default=1, help="async: execute each chunk for at least N ticks")
+    ap.add_argument("--ensemble", type=float, default=None, help="async: robot-side temporal ensembling coefficient")
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     rows_path = out / "episodes.csv"
@@ -52,7 +54,8 @@ def main():
             else:
                 sargs += ["--progress", "time" if mode == "async" else "count"]
             sup = Supervisor(sargs).start()
-            robot = Robot(f"127.0.0.1:{port}", mode=mode, ring=f"rt_sweep_{port}")
+            robot = Robot(f"127.0.0.1:{port}", mode=mode, ring=f"rt_sweep_{port}", min_exec=a.min_exec,
+                          ensemble=a.ensemble)
             rows = []
             for s in range(a.seed0, a.seed0 + a.seeds):
                 info, log = robot.run_episode(seed=s)
