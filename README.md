@@ -1,8 +1,22 @@
 # realtime-policy-serving (`rtserve`)
 
+> **In plain words.** A robot's AI model often runs on a separate computer, so its answers arrive late. This repo measures how much that delay hurts a robot picking things up, and builds the plumbing (and the safe behaviour when the model crashes) so the delay costs as little as possible. Every real deployment has this delay, and offline tests never show it.
+
 A latency budget, measured: a simulated tactile robot (tacsim, MuJoCo) runs as a wall-clock real-time process. It
 talks to a separate policy-server process over gRPC, and camera frames travel through shared memory. The repo
 measures what latency does to a manipulation policy and engineers the loop so latency costs as little as possible.
+
+Short version for reviewers: [ONE_PAGER.md](ONE_PAGER.md).
+
+**At a glance**
+- **Async serving with time-aligned chunks hides 300 ms of inference latency completely** (replay oracle: 85% success
+  and 7.3 s episodes at every latency; sync falls to 75% and 12.5 s).
+- **The failsafe matters more than the restart:** with a 1.5 s server outage mid-carry, holding the grip keeps 9/10
+  episodes; the usual "open the hand" failsafe keeps 6/10.
+- **The serving loop can break a policy that works offline:** replacing ACT's chunk on every tick made it fail to
+  grasp in 24/30 episodes. Robot-side temporal ensembling brings that to 0/30 and makes motion 6× smoother.
+
+![latency](results/latency_replay_quiet/latency_sweep.png)
 
 ```
  robot process (30 Hz, wall clock)                         policy server process (supervised)
@@ -57,6 +71,14 @@ Idle machine, 2026-12-06. Full tables: `results/*/summary.csv`, `results/crash/c
   episode succeeded). It looks like event matching across restarts, so spawn-to-ready is reported instead.
 
 
+## Deployment checklist (what this repo taught me)
+1. Measure the latency budget end to end (capture → inference → actuation), not just model time; publish frame age.
+2. Serve asynchronously and time-align chunks to the observation they answer; never replay a late chunk from its start.
+3. For chunked policies, decide how chunks hand over: ensemble or hold each for a minimum number of ticks.
+   "Newest wins" changes the policy's behaviour.
+4. Pick the failsafe per task: for carried objects, hold position and grip; don't open the hand.
+5. Supervise the server, keep warm-up out of the control loop, and test recovery with a real SIGKILL.
+
 ## Run it
 ```bash
 uv run python -m rtserve.server --backend replay --port 50051           # or: --backend act --ckpt <touchpolicy run>
@@ -68,3 +90,6 @@ uv run pytest -q
 ```
 The replay oracle serves the privileged scripted expert's trajectory and is for validating the plumbing and timing
 only. It is open-loop in force, so success-vs-latency claims about *policies* come from the ACT backend.
+
+## License
+MIT (see `LICENSE`).
